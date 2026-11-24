@@ -1,0 +1,4 @@
+body { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; font: 16px system-ui, sans-serif; }
+header img { vertical-align: middle; }
+fieldset, button { margin: .5rem 0; }
+.option { display: block; }
