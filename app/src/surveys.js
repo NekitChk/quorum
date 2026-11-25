@@ -24,7 +24,7 @@ function validateForm(data) {
         )
             fail(400, 'Для каждого вопроса укажите от 2 до 8 вариантов длиной до 120 символов.');
         const options = q.options.map((o) => o.trim());
-        if (new Set(options).size !== options.length)
+        if (new Set(options.map((o) => o.toLocaleLowerCase('ru'))).size !== options.length)
             fail(400, 'Варианты ответа в одном вопросе должны различаться.');
         return { title: q.title.trim(), options };
     });
