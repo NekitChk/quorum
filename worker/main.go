@@ -1,11 +1,20 @@
 package main
 
 import (
-    "encoding/json"
-    "fmt"
-    "io"
-    "log"
-    "os"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	_ "github.com/lib/pq"
+	"github.com/segmentio/kafka-go"
 )
 
 type Event struct {
@@ -15,14 +24,58 @@ type Event struct {
 	SurveyID   string `json:"surveyId"`
 }
 
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+func count(ctx context.Context, db *sql.DB, event Event) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO option_totals(survey_id,question_id,option_id,votes)
+		SELECT survey_id,question_id,option_id,1 FROM answers WHERE response_id=$1 AND survey_id=$2
+		ON CONFLICT (survey_id,question_id,option_id) DO UPDATE SET votes=option_totals.votes+1`,
+		event.ResponseID, event.SurveyID)
+	return err
+}
+
+func run(ctx context.Context) error {
+	db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := db.PingContext(ctx); err != nil {
+		return err
+	}
+
+	reader := kafka.NewReader(kafka.ReaderConfig{
+		Brokers: strings.Split(env("KAFKA_BROKERS", "localhost:9092"), ","),
+		Topic:   env("KAFKA_TOPIC", "survey.responses"), GroupID: "survey-results-v1",
+		MinBytes: 1, MaxBytes: 1e6, MaxWait: 350 * time.Millisecond,
+		StartOffset: kafka.FirstOffset,
+	})
+	defer reader.Close()
+	log.Println("Waiting for voets events...")
+	for ctx.Err() == nil {
+		m, err := reader.ReadMessage(ctx)
+		if err != nil {
+			return err
+		}
+		var event Event
+		if err := json.Unmarshal(m.Value, &event); err != nil {
+			return err
+		}
+		if err := count(ctx, db, event); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 func main() {
-    decoder := json.NewDecoder(os.Stdin)
-    for {
-        var event Event
-        err := decoder.Decode(&event)
-        if err == io.EOF { return }
-        if err != nil { log.Fatal(err) }
-        // TODO: read these from the survey.responses topic.
-        fmt.Println(event.Type, event.ResponseID, event.SurveyID)
-    }
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		log.Fatal(fmt.Errorf("results service: %w", err))
+	}
 }
