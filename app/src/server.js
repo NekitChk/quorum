@@ -1,6 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { migrate, pool } from './db.js';
+import { connectPublisher } from './events.js';
 import { apiRouter } from './routes/api.js';
 
 const app = express();
@@ -34,6 +35,7 @@ app.use((error, req, res, next) => {
 });
 
 await migrate();
+await connectPublisher();
 app.listen(Number(process.env.PORT || 3000), process.env.HOST || '0.0.0.0', () =>
     console.log('REST API ready'),
 );

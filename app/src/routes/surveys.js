@@ -1,3 +1,4 @@
+import { publishResponse } from '../events.js';
 import { Router } from 'express';
 import { fail } from '../errors.js';
 import * as surveys from '../surveys.js';
@@ -55,5 +56,6 @@ publicRouter.get('/:id', async (req, res) => {
 publicRouter.post('/:id/responses', async (req, res) => {
     const { params, browserKey, body } = req;
     const response = await surveys.submit(params.id, browserKey, body?.answers);
+    await publishResponse(response.responseId, params.id);
     res.status(201).json(response);
 });
