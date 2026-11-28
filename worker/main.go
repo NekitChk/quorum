@@ -30,12 +30,36 @@ func env(key, fallback string) string {
 	}
 	return fallback
 }
+
 func count(ctx context.Context, db *sql.DB, event Event) error {
-	_, err := db.ExecContext(ctx, `INSERT INTO option_totals(survey_id,question_id,option_id,votes)
-		SELECT survey_id,question_id,option_id,1 FROM answers WHERE response_id=$1 AND survey_id=$2
-		ON CONFLICT (survey_id,question_id,option_id) DO UPDATE SET votes=option_totals.votes+1`,
-		event.ResponseID, event.SurveyID)
-	return err
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var id string
+	err = tx.QueryRowContext(ctx, `INSERT INTO counted_responses(response_id)
+		SELECT id FROM responses WHERE id=$1 AND survey_id=$2
+		ON CONFLICT DO NOTHING RETURNING response_id`, event.ResponseID, event.SurveyID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		log.Printf("The event has already been recorded or the form is missing: %s", event.ResponseID)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO option_totals(survey_id,question_id,option_id,votes)
+		SELECT survey_id,question_id,option_id,1 FROM answers WHERE response_id=$1 ORDER BY question_id
+		ON CONFLICT (survey_id,question_id,option_id) DO UPDATE SET votes=option_totals.votes+1`, id)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	log.Printf("Form recorded %s, survey %s", id, event.SurveyID)
+	return nil
 }
 
 func run(ctx context.Context) error {
