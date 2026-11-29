@@ -81,7 +81,7 @@ func run(ctx context.Context) error {
 	defer reader.Close()
 	log.Println("Waiting for voets events...")
 	for ctx.Err() == nil {
-		m, err := reader.ReadMessage(ctx)
+		m, err := reader.FetchMessage(ctx)
 		if err != nil {
 			return err
 		}
@@ -90,6 +90,9 @@ func run(ctx context.Context) error {
 			return err
 		}
 		if err := count(ctx, db, event); err != nil {
+			return err
+		}
+		if err := reader.CommitMessages(ctx, m); err != nil {
 			return err
 		}
 	}
