@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -24,12 +25,19 @@ type Event struct {
 	SurveyID   string `json:"surveyId"`
 }
 
+var uuid = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
 func env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
 	return fallback
 }
+func valid(event Event) bool {
+    return event.Type == "response.submitted" && event.Version == 1 &&
+        uuid.MatchString(event.ResponseID) && uuid.MatchString(event.SurveyID)
+}
+
 
 func count(ctx context.Context, db *sql.DB, event Event) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -86,10 +94,9 @@ func run(ctx context.Context) error {
 			return err
 		}
 		var event Event
-		if err := json.Unmarshal(m.Value, &event); err != nil {
-			return err
-		}
-		if err := count(ctx, db, event); err != nil {
+		if err := json.Unmarshal(m.Value, &event); err != nil || !valid(event) {
+			log.Printf("Skipped invalid event: partition=%d offset=%d", m.Partition, m.Offset)
+		} else if err := count(ctx, db, event); err != nil {
 			return err
 		}
 		if err := reader.CommitMessages(ctx, m); err != nil {
