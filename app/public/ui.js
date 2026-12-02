@@ -70,6 +70,306 @@ function errorPage(error) {
             </div>
         </div>`;
 }
+async function dashboard() {
+    const list = await api('/surveys');
+    const cards = list
+        .map((survey) => {
+            const date = new Date(survey.created_at).toLocaleDateString('ru-RU');
+            return `
+                <a class="cardlink" href="/survey/${survey.id}">
+                    ${badge(survey.status)}
+                    <h3>${escape(survey.title)}</h3>
+                    <p class="meta">${questionsLabel(survey.questions)} · ${answersLabel(survey.responses)} · ${date}</p>
+                </a>`;
+        })
+        .join('');
+
+    root.innerHTML = `
+        <div class="hero">
+            <div>
+                <h1>Мои опросы</h1>
+                <p class="sub">Создавайте анкеты и следите за ответами.</p>
+            </div>
+            <a class="button" href="/new">＋ Создать опрос</a>
+        </div>
+        <div class="layout">
+            <section class="panel">
+                <div class="sectionhead">
+                    <h2>Все опросы</h2>
+                    <span class="counter">${list.length}</span>
+                </div>
+                ${cards || `
+                    <div class="empty">
+                        <span class="sheet-icon" aria-hidden="true">☷</span>
+                        <h3>Пока нет опросов</h3>
+                        <p>Начните с чистого листа или возьмите шаблон с двумя готовыми вопросами.</p>
+                    </div>`}
+            </section>
+            <aside class="template">
+                <span class="kicker">Готовый шаблон</span>
+                <h2>${sample.title}</h2>
+                <p class="meta">2 вопроса · один вариант ответа</p>
+                <div class="mini">
+                    <strong>${sample.questions[0].title}</strong>
+                    ${sample.questions[0].options.map((o) => '<span>' + o + '</span>').join('')}
+                </div>
+                <a class="button" href="/new?template=seminar">Использовать шаблон</a>
+            </aside>
+        </div>`;
+}
+
+const blankQuestion = () => ({ title: '', options: ['', ''] });
+
+async function editor() {
+    const isEditing = page === 'edit';
+    const surveyPath = isEditing ? '/surveys/' + id : '/surveys';
+    let model = { title: '', description: '', questions: [blankQuestion()] };
+    if (isEditing) {
+        const s = await api(surveyPath);
+        if (s.status !== 'draft') {
+            location.replace('/survey/' + id);
+            return;
+        }
+        model = {
+            title: s.title,
+            description: s.description,
+            questions: s.questions.map((q) => ({
+                title: q.title,
+                options: q.options.map((o) => o.label),
+            })),
+        };
+    } else if (new URLSearchParams(location.search).get('template') === 'seminar') {
+        model = structuredClone(sample);
+    }
+    root.innerHTML = `
+        <div class="narrow">
+            ${home}
+            <div class="hero">
+                <div>
+                    <span class="kicker">Конструктор</span>
+                    <h1>${isEditing ? 'Изменить опрос' : 'Новый опрос'}</h1>
+                </div>
+            </div>
+            <form id="builder" class="stack">
+                <div class="panel">
+                    <label class="field">Название опроса
+                        <input name="title" maxlength="160" placeholder="Например, планы на семинар" required>
+                    </label>
+                    <label class="field">Описание <small> · необязательно</small>
+                        <textarea name="description" maxlength="1000"></textarea>
+                    </label>
+                </div>
+                <div id="questions" class="stack"></div>
+                ${errorBox}
+                <div class="actions editorfoot">
+                    <button type="button" class="quiet" id="add-q">＋ Добавить вопрос</button>
+                    <button type="submit" class="button">Сохранить черновик</button>
+                </div>
+            </form>
+        </div>`;
+    const form = el('#builder');
+    const questions = el('#questions');
+    const addQuestion = el('#add-q');
+    form.elements.title.value = model.title;
+    form.elements.description.value = model.description;
+
+    function paint() {
+        questions.innerHTML = model.questions
+            .map((q, i) => `
+                <section class="panel" data-q="${i}">
+                    <div class="sectionhead">
+                        <span class="smalltitle">Вопрос ${i + 1}</span>
+                        ${model.questions.length > 1
+                            ? '<button class="textbtn" type="button" data-do="del-q">Удалить вопрос</button>'
+                            : ''}
+                    </div>
+                    <label class="field">Текст вопроса
+                        <input data-title maxlength="240" required value="${escape(q.title)}">
+                    </label>
+                    <h3>Варианты ответа</h3>
+                    ${q.options
+                        .map((o, j) => `
+                            <div class="optline">
+                                <span class="dot" aria-hidden="true"></span>
+                                <input aria-label="Вариант ${j + 1}" data-option="${j}" required
+                                    maxlength="120" value="${escape(o)}" placeholder="Вариант ${j + 1}">
+                                ${q.options.length > 2 ? `
+                                    <button aria-label="Удалить вариант ${j + 1}" class="x" type="button"
+                                        data-do="del-option" data-index="${j}">×</button>` : ''}
+                            </div>`)
+                        .join('')}
+                    ${q.options.length < 8
+                        ? '<button class="textbtn" type="button" data-do="add-option">＋ Добавить вариант</button>'
+                        : ''}
+                </section>`)
+            .join('');
+        addQuestion.hidden = model.questions.length >= 12;
+    }
+    paint();
+    questions.addEventListener('input', ({ target }) => {
+        const q = model.questions[Number(target.closest('[data-q]').dataset.q)];
+        if (target.hasAttribute('data-title')) q.title = target.value;
+        else if (target.hasAttribute('data-option'))
+            q.options[Number(target.dataset.option)] = target.value;
+    });
+    questions.addEventListener('click', ({ target }) => {
+        const button = target.closest('[data-do]');
+        if (!button) return;
+        const i = Number(button.closest('[data-q]').dataset.q);
+        const q = model.questions[i];
+        if (button.dataset.do === 'del-q') model.questions.splice(i, 1);
+        if (button.dataset.do === 'del-option') q.options.splice(Number(button.dataset.index), 1);
+        if (button.dataset.do === 'add-option') q.options.push('');
+        paint();
+        if (button.dataset.do === 'add-option')
+            el(`[data-q="${i}"] [data-option="${q.options.length - 1}"]`).focus();
+    });
+    addQuestion.onclick = () => {
+        model.questions.push(blankQuestion());
+        paint();
+        el(`[data-q="${model.questions.length - 1}"] [data-title]`).focus();
+    };
+    form.onsubmit = async (event) => {
+        event.preventDefault();
+        const button = form.querySelector('[type=submit]');
+        button.disabled = true;
+        try {
+            const body = {
+                title: form.elements.title.value,
+                description: form.elements.description.value,
+                questions: model.questions,
+            };
+            const saved = await api(surveyPath, isEditing ? 'PUT' : 'POST', body);
+            location.assign('/survey/' + saved.id);
+        } catch (e) {
+            warn(e.message);
+            button.disabled = false;
+        }
+    };
+}
+
+async function manage() {
+    const s = await api('/surveys/' + id);
+    const draft = s.status === 'draft';
+    const address = location.origin + '/p/' + id;
+    root.innerHTML = `
+        <div class="narrow">
+            ${home}
+            <div class="hero">
+                <div>
+                    ${badge(s.status)}
+                    <h1 style="margin-top:12px">${escape(s.title)}</h1>
+                    ${s.description ? `<p class="sub copy">${escape(s.description)}</p>` : ''}
+                </div>
+            </div>
+            <div class="stack">
+                ${draft ? `
+                    <section class="panel">
+                        <h2 class="blocktitle">Вопросы черновика</h2>
+                        ${s.questions
+                            .map((q, i) => `
+                                <div class="cardlink">
+                                    <h3>${i + 1}. ${escape(q.title)}</h3>
+                                    <p class="muted">${q.options.map((o) => escape(o.label)).join(' · ')}</p>
+                                </div>`)
+                            .join('')}
+                        <div class="actions">
+                            <button class="button" id="open">Опубликовать</button>
+                            <a class="quiet" href="/edit/${id}">Редактировать</a>
+                            <button class="textbtn" id="delete">Удалить черновик</button>
+                        </div>
+                    </section>` : `
+                    <section class="panel">
+                        <h2 class="blocktitle">Ссылка для участников</h2>
+                        <div class="share">
+                            <input aria-label="Ссылка на опрос" readonly value="${escape(address)}">
+                            <button class="quiet" id="copy">Скопировать</button>
+                            <a class="quiet" href="/p/${id}" target="_blank" rel="noopener">Открыть ↗</a>
+                        </div>
+                    </section>
+                    <div class="sectionhead resultshead">
+                        <h2>Результаты</h2>
+                        ${s.status === 'open' ? '<button id="close" class="textbtn">Завершить сбор</button>' : ''}
+                    </div>
+                    <div id="results" class="stack"></div>`}
+                ${errorBox}
+            </div>
+        </div>`;
+    const change = async (target, method, body, leave) => {
+        target.disabled = true;
+        try {
+            await api('/surveys/' + id + (method === 'PATCH' ? '/status' : ''), method, body);
+            if (leave) location.assign('/');
+            else location.reload();
+        } catch (e) {
+            warn(e.message);
+            target.disabled = false;
+        }
+    };
+    if (draft) {
+        el('#open').onclick = (e) => change(e.target, 'PATCH', { status: 'open' });
+        el('#delete').onclick = (e) => {
+            if (confirm('Удалить этот черновик?')) change(e.target, 'DELETE', undefined, true);
+        };
+        return;
+    }
+    el('#copy').onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(address);
+            toast('Ссылка скопирована');
+        } catch {
+            toast('Не удалось скопировать ссылку');
+        }
+    };
+    if (el('#close'))
+        el('#close').onclick = (e) => {
+            if (confirm('Завершить сбор? После этого отправить ответ будет нельзя.'))
+                change(e.target, 'PATCH', { status: 'closed' });
+        };
+    let last = '';
+    async function refresh() {
+        try {
+            const r = await api('/surveys/' + id + '/results');
+            if (r.status !== s.status) {
+                location.reload();
+                return;
+            }
+            const snapshot = JSON.stringify(r);
+            if (last !== snapshot) {
+                el('#results').innerHTML = `
+                    <section class="slab">
+                        <span class="kicker">Получено анкет</span>
+                        <div class="number">${r.received}</div>
+                        <p>Учтено в результатах: ${r.counted} из ${r.received}${r.received > r.counted ? ' · идёт обработка' : ''}</p>
+                    </section>
+                    ${r.questions
+                        .map((q, i) => `
+                            <section class="panel">
+                                <span class="kicker">Вопрос ${i + 1}</span>
+                                <h2>${escape(q.title)}</h2>
+                                ${q.options
+                                    .map((o) => `
+                                        <div class="barline">
+                                            <div class="row">
+                                                <strong>${escape(o.label)}</strong>
+                                                <span>${o.votes} · ${o.percent}%</span>
+                                            </div>
+                                            <div class="track"><span style="width:${o.percent}%"></span></div>
+                                        </div>`)
+                                    .join('')}
+                            </section>`)
+                        .join('')}`;
+                last = snapshot;
+            }
+            warn('');
+        } catch (e) {
+            warn(e.message);
+        }
+        setTimeout(refresh, 2000);
+    }
+    await refresh();
+}
+
 function receipt(title, surveyTitle, message) {
     root.innerHTML = `
         <div class="narrow panel confirm">
@@ -131,29 +431,9 @@ async function vote() {
     };
 }
 
-async function dashboard() {
-    const list = await api('/surveys');
-    root.innerHTML = '<h1>Мои опросы</h1><button id="new">Опубликовать шаблон</button>' + errorBox
-        + list.map(s => '<p><a href="/survey/' + s.id + '">' + escape(s.title) + '</a></p>').join('');
-    el('#new').onclick = async () => {
-        try {
-            const draft = await api('/surveys', 'POST', sample);
-            await api('/surveys/' + draft.id + '/status', 'PATCH', { status: 'open' });
-            location.assign('/survey/' + draft.id);
-        } catch (error) { warn(error.message); }
-    };
-}
-
-async function manage() {
-    const survey = await api('/surveys/' + id + '/results');
-    root.innerHTML = home + '<h1>' + escape(survey.title) + '</h1><p><a href="/p/' + id + '">Ссылка для участников</a></p>'
-        + '<p>Получено анкет: ' + survey.received + '</p>'
-        + survey.questions.map(q => '<h2>' + escape(q.title) + '</h2>'
-            + q.options.map(o => '<p>' + escape(o.label) + ' · ' + o.votes + '</p>').join('')).join('');
-}
-
 try {
     if (page === 'p') await vote();
+    else if (page === 'new' || page === 'edit') await editor();
     else if (page === 'survey') await manage();
     else await dashboard();
 } catch (error) {

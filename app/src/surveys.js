@@ -179,13 +179,15 @@ export async function results(id, actor) {
         await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
         const survey = await getOwner(db, id, actor);
         const questions = await questionsFor(db, id);
-        const { rows: [counts] } = await db.query(
-            'SELECT count(*)::int AS received FROM responses WHERE survey_id=$1', [id],
+        const {
+            rows: [counts],
+        } = await db.query(
+            `SELECT count(*)::int AS received,
+                count(c.response_id)::int AS counted FROM responses r
+                LEFT JOIN counted_responses c ON c.response_id=r.id WHERE r.survey_id=$1`,
+            [id],
         );
-        counts.counted = counts.received;
-        const totals = (await db.query(
-            'SELECT question_id,option_id,count(*)::int AS votes FROM answers WHERE survey_id=$1 GROUP BY question_id,option_id', [id],
-        )).rows;
+        const totals = (await db.query('SELECT * FROM option_totals WHERE survey_id=$1', [id])).rows;
         for (const q of questions)
             for (const o of q.options) {
                 o.votes = totals.find((t) => t.question_id === q.id && t.option_id === o.id)?.votes ?? 0;
