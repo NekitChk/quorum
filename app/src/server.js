@@ -12,7 +12,7 @@ app.disable('x-powered-by');
 app.use(express.static(publicDir, { index: false }));
 
 app.get(
-    ['/', '/new', '/survey/:id', '/edit/:id', '/p/:id'],
+    ['/', '/login', '/register', '/new', '/survey/:id', '/edit/:id', '/p/:id'],
     (req, res) => res.sendFile(indexFile),
 );
 

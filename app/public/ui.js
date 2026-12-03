@@ -70,7 +70,89 @@ function errorPage(error) {
             </div>
         </div>`;
 }
-async function dashboard() {
+function returnPath() {
+    const path = new URLSearchParams(location.search).get('next') || '/';
+    const [pathname] = path.split('?');
+    return /^\/(?:new|(?:p|edit|survey)\/[a-f0-9-]+)?$/i.test(pathname) ? path : '/';
+}
+
+function authLink(target, next = location.pathname + location.search) {
+    return '/' + target + '?next=' + encodeURIComponent(next);
+}
+
+function accountNav(user) {
+    const nav = document.querySelector('#account');
+    if (!user) {
+        if (page !== 'login' && page !== 'register')
+            nav.innerHTML = `<a href="${authLink('login')}">Войти</a>`;
+        return;
+    }
+    nav.innerHTML = `<a href="/" title="Мои опросы">${escape(user.login)}</a><button type="button">Выйти</button>`;
+    nav.querySelector('button').onclick = async ({ currentTarget }) => {
+        currentTarget.disabled = true;
+        try {
+            await api('/auth/logout', 'POST', {});
+            location.replace(page === 'p' ? location.pathname : '/');
+        } catch (e) {
+            toast(e.message);
+            currentTarget.disabled = false;
+        }
+    };
+}
+
+function signInPrompt() {
+    root.innerHTML = `
+        <section class="panel auth-card">
+            <h1>Мои опросы</h1>
+            <p class="sub">Войдите в аккаунт, чтобы создавать опросы и смотреть результаты.</p>
+            <div class="actions">
+                <a class="button" href="${authLink('login')}">Войти</a>
+                <a class="quiet" href="${authLink('register')}">Зарегистрироваться</a>
+            </div>
+        </section>`;
+}
+
+function authForm() {
+    const register = page === 'register';
+    const next = returnPath();
+    root.innerHTML = `
+        <section class="panel auth-card">
+            <h1>${register ? 'Регистрация' : 'Вход'}</h1>
+            <form id="credentials">
+                <label class="field">Логин
+                    <input name="login" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" required>
+                </label>
+                <label class="field">Пароль
+                    <input type="password" name="password" autocomplete="${register ? 'new-password' : 'current-password'}"
+                        minlength="8" maxlength="128" required>
+                </label>
+                ${register ? '<p class="meta">Логин — от 3 до 40 символов. Пароль — от 8 до 128.</p>' : ''}
+                ${errorBox}
+                <div class="actions">
+                    <button class="button" type="submit">${register ? 'Зарегистрироваться' : 'Войти'}</button>
+                    <a class="textbtn" href="${authLink(register ? 'login' : 'register', next)}">${register ? 'Уже есть аккаунт' : 'Создать аккаунт'}</a>
+                </div>
+            </form>
+        </section>`;
+    const form = el('#credentials');
+    form.onsubmit = async (event) => {
+        event.preventDefault();
+        const button = form.querySelector('button');
+        button.disabled = true;
+        try {
+            await api('/auth/' + page, 'POST', {
+                login: form.elements.login.value,
+                password: form.elements.password.value,
+            });
+            location.replace(next);
+        } catch (e) {
+            warn(e.message);
+            button.disabled = false;
+        }
+    };
+}
+
+async function dashboard(hasLegacySurveys) {
     const list = await api('/surveys');
     const cards = list
         .map((survey) => {
@@ -92,6 +174,11 @@ async function dashboard() {
             </div>
             <a class="button" href="/new">＋ Создать опрос</a>
         </div>
+        ${hasLegacySurveys ? `
+            <section class="panel legacy">
+                <p>В этом браузере есть опросы, созданные до регистрации. Добавьте их в свой аккаунт.</p>
+                <button id="claim" class="quiet">Привязать мои опросы</button>
+            </section>` : ''}
         <div class="layout">
             <section class="panel">
                 <div class="sectionhead">
@@ -116,6 +203,18 @@ async function dashboard() {
                 <a class="button" href="/new?template=seminar">Использовать шаблон</a>
             </aside>
         </div>`;
+    if (!hasLegacySurveys) return;
+
+    el('#claim').onclick = async ({ currentTarget }) => {
+        currentTarget.disabled = true;
+        try {
+            await api('/surveys/claim', 'POST', {});
+            location.reload();
+        } catch (e) {
+            toast(e.message);
+            currentTarget.disabled = false;
+        }
+    };
 }
 
 const blankQuestion = () => ({ title: '', options: ['', ''] });
@@ -425,6 +524,7 @@ async function vote() {
             receipt('Ваш ответ принят', s.title, 'Спасибо за участие в опросе.');
         } catch (e) {
             if (e.code === 'survey_closed') return receipt('Сбор завершён', s.title);
+            if (e.status === 401) return signInPrompt();
             warn(e.message);
             button.disabled = false;
         }
@@ -432,10 +532,18 @@ async function vote() {
 }
 
 try {
-    if (page === 'p') await vote();
+    const session = await api('/auth/me');
+    accountNav(session.user);
+    if (page === 'login' || page === 'register') {
+        if (session.user) location.replace(returnPath());
+        else authForm();
+    } else if (page === 'p') await vote();
+    else if (!session.user) signInPrompt();
     else if (page === 'new' || page === 'edit') await editor();
     else if (page === 'survey') await manage();
-    else await dashboard();
-} catch (error) {
-    errorPage(error);
+    else await dashboard(session.hasLegacySurveys);
+} catch (e) {
+    if (e.code === 'survey_closed') receipt('Сбор завершён');
+    else if (e.status === 401) signInPrompt();
+    else errorPage(e);
 }

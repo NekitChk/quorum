@@ -34,7 +34,7 @@ function validateForm(data) {
 async function getOwner(db, id, actor, lock = false) {
     const { rows } = await db.query(
         `SELECT id,title,description,status
-            FROM surveys WHERE id=$1 AND owner_key=$2` +
+            FROM surveys WHERE id=$1 AND owner_id=$2` +
             (lock ? ' FOR UPDATE' : ''),
         [id, actor],
     );
@@ -63,10 +63,23 @@ export async function listSurveys(actor) {
         `SELECT s.id,s.title,status,s.created_at,
             (SELECT count(*)::int FROM questions WHERE survey_id=s.id) AS questions,
             (SELECT count(*)::int FROM responses WHERE survey_id=s.id) AS responses
-            FROM surveys s WHERE owner_key=$1 ORDER BY created_at DESC`,
+            FROM surveys s WHERE owner_id=$1 ORDER BY created_at DESC`,
         [actor],
     );
     return rows;
+}
+
+export async function hasLegacySurveys(browserKey) {
+    const { rowCount } = await pool.query('SELECT 1 FROM surveys WHERE owner_key=$1 LIMIT 1', [browserKey]);
+    return rowCount > 0;
+}
+
+export async function claimLegacySurveys(userId, browserKey) {
+    const { rowCount } = await pool.query(
+        'UPDATE surveys SET owner_id=$1,owner_key=NULL WHERE owner_id IS NULL AND owner_key=$2',
+        [userId, browserKey],
+    );
+    return rowCount;
 }
 
 export async function ownerView(id, actor) {
@@ -87,7 +100,7 @@ export async function saveSurvey(id, actor, data) {
                 [id, form.title, form.description]);
             await db.query('DELETE FROM questions WHERE survey_id=$1', [id]);
         } else {
-            await db.query('INSERT INTO surveys(id,owner_key,title,description) VALUES ($1,$2,$3,$4)',
+            await db.query('INSERT INTO surveys(id,owner_id,title,description) VALUES ($1,$2,$3,$4)',
                 [surveyId, actor, form.title, form.description]);
         }
         for (const [i, q] of form.questions.entries()) {
