@@ -56,11 +56,11 @@ export const publicRouter = Router();
 publicRouter.param('id', validateSurveyId);
 
 publicRouter.get('/:id', async (req, res) => {
-    res.json(await surveys.publicView(req.params.id, req.browserKey));
+    res.json(await surveys.publicView(req.params.id, req.browserKey, req.user?.id));
 });
 
 publicRouter.post('/:id/responses', async (req, res) => {
-    const { params, browserKey, body } = req;
-    const response = await surveys.submit(params.id, browserKey, body?.answers);
+    const { params, browserKey, user, body } = req;
+    const response = await surveys.submit(params.id, browserKey, user?.id, body?.answers);
     res.status(201).json(response);
 });

@@ -14,6 +14,7 @@ const escape = (value) =>
             })[c],
     );
 const statuses = { draft: 'Черновик', open: 'Идёт сбор', closed: 'Завершён' };
+const accessLabels = { anyone: 'Все, у кого есть ссылка', signed_in: 'Только вошедшие пользователи' };
 const badge = (status) => `<span class="badge ${status}">${statuses[status]}</span>`;
 const labels = new Intl.PluralRules('ru');
 function numberLabel(n, forms) {
@@ -103,8 +104,10 @@ function accountNav(user) {
 function signInPrompt() {
     root.innerHTML = `
         <section class="panel auth-card">
-            <h1>Мои опросы</h1>
-            <p class="sub">Войдите в аккаунт, чтобы создавать опросы и смотреть результаты.</p>
+            <h1>${page === 'p' ? 'Войдите, чтобы ответить' : 'Мои опросы'}</h1>
+            <p class="sub">${page === 'p'
+                ? 'Автор принимает ответы только от вошедших пользователей.'
+                : 'Войдите в аккаунт, чтобы создавать опросы и смотреть результаты.'}</p>
             <div class="actions">
                 <a class="button" href="${authLink('login')}">Войти</a>
                 <a class="quiet" href="${authLink('register')}">Зарегистрироваться</a>
@@ -232,6 +235,7 @@ async function editor() {
         model = {
             title: s.title,
             description: s.description,
+            responseAccess: s.responseAccess,
             questions: s.questions.map((q) => ({
                 title: q.title,
                 options: q.options.map((o) => o.label),
@@ -257,6 +261,13 @@ async function editor() {
                     <label class="field">Описание <small> · необязательно</small>
                         <textarea name="description" maxlength="1000"></textarea>
                     </label>
+                    <label class="field">Кто может ответить
+                        <select name="responseAccess">
+                            <option value="anyone">${accessLabels.anyone}</option>
+                            <option value="signed_in">${accessLabels.signed_in}</option>
+                        </select>
+                        <small>Можно изменить до публикации.</small>
+                    </label>
                 </div>
                 <div id="questions" class="stack"></div>
                 ${errorBox}
@@ -271,6 +282,7 @@ async function editor() {
     const addQuestion = el('#add-q');
     form.elements.title.value = model.title;
     form.elements.description.value = model.description;
+    form.elements.responseAccess.value = model.responseAccess ?? 'anyone';
 
     function paint() {
         questions.innerHTML = model.questions
@@ -336,6 +348,7 @@ async function editor() {
             const body = {
                 title: form.elements.title.value,
                 description: form.elements.description.value,
+                responseAccess: form.elements.responseAccess.value,
                 questions: model.questions,
             };
             const saved = await api(surveyPath, isEditing ? 'PUT' : 'POST', body);
@@ -360,6 +373,9 @@ async function manage() {
                     <h1 style="margin-top:12px">${escape(s.title)}</h1>
                     ${s.description ? `<p class="sub copy">${escape(s.description)}</p>` : ''}
                 </div>
+            </div>
+            <div class="access-info">
+                <p>Кто может ответить · ${accessLabels[s.responseAccess]}</p>
             </div>
             <div class="stack">
                 ${draft ? `

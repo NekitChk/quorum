@@ -3,8 +3,10 @@ import { pool, transaction } from './db.js';
 import { fail } from './errors.js';
 
 const required = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.trim().length <= max;
-function voterKey(id, browserKey) {
-    return createHash('sha256').update(id + browserKey).digest('hex');
+function voterKey(id, access, browserKey, userId) {
+    if (access === 'signed_in' && !userId) fail(401, 'Чтобы ответить на этот опрос, войдите в аккаунт.');
+    const identity = access === 'signed_in' ? 'user:' + userId : browserKey;
+    return createHash('sha256').update(id + identity).digest('hex');
 }
 
 function validateForm(data) {
@@ -28,12 +30,16 @@ function validateForm(data) {
             fail(400, 'Варианты ответа в одном вопросе должны различаться.');
         return { title: q.title.trim(), options };
     });
-    return { title: data.title.trim(), description: desc.trim(), questions };
+    const responseAccess = data.responseAccess;
+    if (responseAccess !== undefined && !['anyone', 'signed_in'].includes(responseAccess))
+        fail(400, 'Неизвестный режим доступа к опросу.');
+    return { title: data.title.trim(), description: desc.trim(), responseAccess, questions };
 }
 
 async function getOwner(db, id, actor, lock = false) {
     const { rows } = await db.query(
-        `SELECT id,title,description,status
+        `SELECT id,title,description,status,
+            response_access AS "responseAccess"
             FROM surveys WHERE id=$1 AND owner_id=$2` +
             (lock ? ' FOR UPDATE' : ''),
         [id, actor],
@@ -61,6 +67,7 @@ async function questionsFor(db, id) {
 export async function listSurveys(actor) {
     const { rows } = await pool.query(
         `SELECT s.id,s.title,status,s.created_at,
+            s.response_access AS "responseAccess",
             (SELECT count(*)::int FROM questions WHERE survey_id=s.id) AS questions,
             (SELECT count(*)::int FROM responses WHERE survey_id=s.id) AS responses
             FROM surveys s WHERE owner_id=$1 ORDER BY created_at DESC`,
@@ -96,12 +103,12 @@ export async function saveSurvey(id, actor, data) {
         const survey = id ? await getOwner(db, id, actor, true) : null;
         if (survey && survey.status !== 'draft') fail(409, 'Редактировать можно только черновик.');
         if (id) {
-            await db.query('UPDATE surveys SET title=$2,description=$3 WHERE id=$1',
-                [id, form.title, form.description]);
+            await db.query('UPDATE surveys SET title=$2,description=$3,response_access=$4 WHERE id=$1',
+                [id, form.title, form.description, form.responseAccess ?? survey.responseAccess]);
             await db.query('DELETE FROM questions WHERE survey_id=$1', [id]);
         } else {
-            await db.query('INSERT INTO surveys(id,owner_id,title,description) VALUES ($1,$2,$3,$4)',
-                [surveyId, actor, form.title, form.description]);
+            await db.query('INSERT INTO surveys(id,owner_id,title,description,response_access) VALUES ($1,$2,$3,$4,$5)',
+                [surveyId, actor, form.title, form.description, form.responseAccess ?? 'anyone']);
         }
         for (const [i, q] of form.questions.entries()) {
             const questionId = i + 1;
@@ -139,15 +146,18 @@ export async function removeSurvey(id, actor) {
     });
 }
 
-export async function publicView(id, browserKey) {
+export async function publicView(id, browserKey, userId) {
     const { rows } = await pool.query(
-        `SELECT id,title,description,status
+        `SELECT id,title,description,status,
+            response_access AS "responseAccess"
             FROM surveys WHERE id=$1 AND status <> 'draft'`,
         [id],
     );
     if (!rows.length) fail(404, 'Опрос не найден или ещё не опубликован.');
     const survey = rows[0];
-    const key = voterKey(survey.id, browserKey);
+    if (survey.status === 'closed' && survey.responseAccess === 'signed_in' && !userId)
+        fail(401, 'Приём ответов завершён.', 'survey_closed');
+    const key = voterKey(survey.id, survey.responseAccess, browserKey, userId);
     const { rowCount } = await pool.query(
         'SELECT 1 FROM responses WHERE survey_id=$1 AND voter_key=$2',
         [id, key],
@@ -155,15 +165,15 @@ export async function publicView(id, browserKey) {
     return { ...survey, submitted: rowCount > 0, questions: await questionsFor(pool, id) };
 }
 
-export async function submit(id, browserKey, answers) {
+export async function submit(id, browserKey, userId, answers) {
     return transaction(async (db) => {
         const { rows } = await db.query(
-            `SELECT id,status FROM surveys WHERE id=$1 FOR SHARE`,
+            `SELECT id,status,response_access FROM surveys WHERE id=$1 FOR SHARE`,
             [id],
         );
         if (!rows.length || rows[0].status === 'draft') fail(404, 'Опрос не найден.');
         if (rows[0].status !== 'open') fail(409, 'Приём ответов завершён.', 'survey_closed');
-        const key = voterKey(rows[0].id, browserKey);
+        const key = voterKey(rows[0].id, rows[0].response_access, browserKey, userId);
         const questions = await questionsFor(db, id);
         if (!Array.isArray(answers) || answers.length !== questions.length)
             fail(400, 'Ответьте на каждый вопрос.');
