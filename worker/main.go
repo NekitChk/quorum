@@ -70,13 +70,31 @@ func count(ctx context.Context, db *sql.DB, event Event) error {
 	return nil
 }
 
+func retry(ctx context.Context, operation func() error) error {
+	for {
+		err := operation()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		log.Printf("Retry in 2 sec: %v", err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
 func run(ctx context.Context) error {
 	db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	if err := db.PingContext(ctx); err != nil {
+	if err := retry(ctx, func() error { return db.PingContext(ctx) }); err != nil {
 		return err
 	}
 
@@ -89,17 +107,21 @@ func run(ctx context.Context) error {
 	defer reader.Close()
 	log.Println("Waiting for voets events...")
 	for ctx.Err() == nil {
-		m, err := reader.FetchMessage(ctx)
-		if err != nil {
+		var m kafka.Message
+		if err := retry(ctx, func() error {
+			var e error
+			m, e = reader.FetchMessage(ctx)
+			return e
+		}); err != nil {
 			return err
 		}
 		var event Event
 		if err := json.Unmarshal(m.Value, &event); err != nil || !valid(event) {
 			log.Printf("Skipped invalid event: partition=%d offset=%d", m.Partition, m.Offset)
-		} else if err := count(ctx, db, event); err != nil {
+		} else if err := retry(ctx, func() error { return count(ctx, db, event) }); err != nil {
 			return err
 		}
-		if err := reader.CommitMessages(ctx, m); err != nil {
+		if err := retry(ctx, func() error { return reader.CommitMessages(ctx, m) }); err != nil {
 			return err
 		}
 	}
