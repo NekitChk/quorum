@@ -88,6 +88,15 @@ func retry(ctx context.Context, operation func() error) error {
 	}
 }
 
+func closeExpiredSurveys(ctx context.Context, db *sql.DB) (int64, error) {
+	result, err := db.ExecContext(ctx, `UPDATE surveys SET status='closed'
+		WHERE status='open' AND closes_at<=statement_timestamp()`)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 func run(ctx context.Context) error {
 	db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
 	if err != nil {
@@ -113,6 +122,9 @@ func run(ctx context.Context) error {
 			m, e = reader.FetchMessage(ctx)
 			return e
 		}); err != nil {
+			return err
+		}
+		if _, err := closeExpiredSurveys(ctx, db); err != nil {
 			return err
 		}
 		var event Event
