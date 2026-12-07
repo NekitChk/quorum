@@ -17,6 +17,19 @@ const statuses = { draft: 'Черновик', open: 'Идёт сбор', closed:
 const accessLabels = { anyone: 'Все, у кого есть ссылка', signed_in: 'Только вошедшие пользователи' };
 const badge = (status) => `<span class="badge ${status}">${statuses[status]}</span>`;
 const labels = new Intl.PluralRules('ru');
+const deadlineFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
+
+function localDateTime(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function deadlineText(closesAt) {
+    if (!closesAt) return '';
+    return `<p class="meta">Срок сбора · <time datetime="${escape(closesAt)}">${deadlineFormat.format(new Date(closesAt))}</time></p>`;
+}
+
 function numberLabel(n, forms) {
     const index = { one: 0, few: 1, many: 2 }[labels.select(n)] ?? 2;
     return n + ' ' + forms[index];
@@ -226,12 +239,14 @@ async function editor() {
     const isEditing = page === 'edit';
     const surveyPath = isEditing ? '/surveys/' + id : '/surveys';
     let model = { title: '', description: '', questions: [blankQuestion()] };
+    let initialDeadline = '';
     if (isEditing) {
         const s = await api(surveyPath);
         if (s.status !== 'draft') {
             location.replace('/survey/' + id);
             return;
         }
+        initialDeadline = localDateTime(s.closesAt);
         model = {
             title: s.title,
             description: s.description,
@@ -268,6 +283,10 @@ async function editor() {
                         </select>
                         <small>Можно изменить до публикации.</small>
                     </label>
+                    <label class="field">Завершить сбор <small>· необязательно</small>
+                        <input type="datetime-local" name="closesAt">
+                        <small>Укажите дату и время по часовому поясу браузера.</small>
+                    </label>
                 </div>
                 <div id="questions" class="stack"></div>
                 ${errorBox}
@@ -283,6 +302,7 @@ async function editor() {
     form.elements.title.value = model.title;
     form.elements.description.value = model.description;
     form.elements.responseAccess.value = model.responseAccess ?? 'anyone';
+    form.elements.closesAt.value = initialDeadline;
 
     function paint() {
         questions.innerHTML = model.questions
@@ -351,6 +371,13 @@ async function editor() {
                 responseAccess: form.elements.responseAccess.value,
                 questions: model.questions,
             };
+            const deadline = form.elements.closesAt.value;
+            if (deadline !== initialDeadline) {
+                const date = deadline ? new Date(deadline) : null;
+                if (date && (!Number.isFinite(date.getTime()) || localDateTime(date) !== deadline))
+                    throw new Error('Укажите допустимое местное время.');
+                body.closesAt = date ? date.toISOString() : null;
+            }
             const saved = await api(surveyPath, isEditing ? 'PUT' : 'POST', body);
             location.assign('/survey/' + saved.id);
         } catch (e) {
@@ -376,6 +403,7 @@ async function manage() {
             </div>
             <div class="access-info">
                 <p>Кто может ответить · ${accessLabels[s.responseAccess]}</p>
+                ${deadlineText(s.closesAt)}
             </div>
             <div class="stack">
                 ${draft ? `
@@ -505,6 +533,7 @@ async function vote() {
                     <span class="kicker">Анкета · ${questionsLabel(s.questions.length)}</span>
                     <h1>${escape(s.title)}</h1>
                     <p class="sub copy">${escape(s.description)}</p>
+                    ${deadlineText(s.closesAt)}
                 </div>
             </div>
             <form class="stack" id="ballot">

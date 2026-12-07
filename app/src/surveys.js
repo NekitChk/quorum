@@ -3,6 +3,39 @@ import { pool, transaction } from './db.js';
 import { fail } from './errors.js';
 
 const required = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.trim().length <= max;
+const effectiveStatus = `CASE WHEN status='open' AND closes_at<=statement_timestamp()
+    THEN 'closed' ELSE status END`;
+const closesAtPattern =
+    /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:[0-5]\d)$/;
+
+function parseClosesAt(value) {
+    if (value === undefined || value === null) return value;
+    const message = 'Укажите дату и время завершения с часовым поясом.';
+    const match = typeof value === 'string' && closesAtPattern.exec(value);
+    if (!match) fail(400, message);
+    const date = new Date(value);
+    const calendarDay = new Date(match[1] + 'T00:00:00Z');
+    if (
+        !Number.isFinite(date.getTime()) ||
+        !Number.isFinite(calendarDay.getTime()) ||
+        calendarDay.toISOString().slice(0, 10) !== match[1] ||
+        date.getUTCFullYear() < 1 ||
+        date.getUTCFullYear() > 9999
+    ) {
+        fail(400, message);
+    }
+    return date.toISOString();
+}
+
+async function requireFutureDeadline(db, closesAt) {
+    if (closesAt == null) return;
+    const { rows: [{ expired }] } = await db.query(
+        'SELECT $1::timestamptz<=clock_timestamp() AS expired',
+        [closesAt],
+    );
+    if (expired) fail(400, 'Срок завершения должен быть в будущем.');
+}
+
 function voterKey(id, access, browserKey, userId) {
     if (access === 'signed_in' && !userId) fail(401, 'Чтобы ответить на этот опрос, войдите в аккаунт.');
     const identity = access === 'signed_in' ? 'user:' + userId : browserKey;
@@ -33,13 +66,14 @@ function validateForm(data) {
     const responseAccess = data.responseAccess;
     if (responseAccess !== undefined && !['anyone', 'signed_in'].includes(responseAccess))
         fail(400, 'Неизвестный режим доступа к опросу.');
-    return { title: data.title.trim(), description: desc.trim(), responseAccess, questions };
+    const closesAt = parseClosesAt(data.closesAt);
+    return { title: data.title.trim(), description: desc.trim(), responseAccess, closesAt, questions };
 }
 
 async function getOwner(db, id, actor, lock = false) {
     const { rows } = await db.query(
-        `SELECT id,title,description,status,
-            response_access AS "responseAccess"
+        `SELECT id,title,description,${effectiveStatus} AS status,
+            response_access AS "responseAccess",closes_at AS "closesAt"
             FROM surveys WHERE id=$1 AND owner_id=$2` +
             (lock ? ' FOR UPDATE' : ''),
         [id, actor],
@@ -66,8 +100,8 @@ async function questionsFor(db, id) {
 
 export async function listSurveys(actor) {
     const { rows } = await pool.query(
-        `SELECT s.id,s.title,status,s.created_at,
-            s.response_access AS "responseAccess",
+        `SELECT s.id,s.title,${effectiveStatus} AS status,s.created_at,
+            s.response_access AS "responseAccess",s.closes_at AS "closesAt",
             (SELECT count(*)::int FROM questions WHERE survey_id=s.id) AS questions,
             (SELECT count(*)::int FROM responses WHERE survey_id=s.id) AS responses
             FROM surveys s WHERE owner_id=$1 ORDER BY created_at DESC`,
@@ -102,13 +136,35 @@ export async function saveSurvey(id, actor, data) {
         const surveyId = id || randomUUID();
         const survey = id ? await getOwner(db, id, actor, true) : null;
         if (survey && survey.status !== 'draft') fail(409, 'Редактировать можно только черновик.');
+        await requireFutureDeadline(db, form.closesAt);
         if (id) {
-            await db.query('UPDATE surveys SET title=$2,description=$3,response_access=$4 WHERE id=$1',
-                [id, form.title, form.description, form.responseAccess ?? survey.responseAccess]);
+            await db.query(
+                `UPDATE surveys SET title=$2,description=$3,response_access=$4,
+                    closes_at=CASE WHEN $5::boolean THEN $6::timestamptz ELSE closes_at END
+                    WHERE id=$1`,
+                [
+                    id,
+                    form.title,
+                    form.description,
+                    form.responseAccess ?? survey.responseAccess,
+                    form.closesAt !== undefined,
+                    form.closesAt ?? null,
+                ],
+            );
             await db.query('DELETE FROM questions WHERE survey_id=$1', [id]);
         } else {
-            await db.query('INSERT INTO surveys(id,owner_id,title,description,response_access) VALUES ($1,$2,$3,$4,$5)',
-                [surveyId, actor, form.title, form.description, form.responseAccess ?? 'anyone']);
+            await db.query(
+                `INSERT INTO surveys(id,owner_id,title,description,response_access,closes_at)
+                    VALUES ($1,$2,$3,$4,$5,$6)`,
+                [
+                    surveyId,
+                    actor,
+                    form.title,
+                    form.description,
+                    form.responseAccess ?? 'anyone',
+                    form.closesAt ?? null,
+                ],
+            );
         }
         for (const [i, q] of form.questions.entries()) {
             const questionId = i + 1;
@@ -133,7 +189,12 @@ export async function changeStatus(id, actor, next) {
         if (s.status === next) return { status: next };
         if (!((s.status === 'draft' && next === 'open') || (s.status === 'open' && next === 'closed')))
             fail(409, 'Переход между этими статусами невозможен.');
-        await db.query('UPDATE surveys SET status=$2 WHERE id=$1', [id, next]);
+        const { rowCount } = await db.query(
+            `UPDATE surveys SET status=$2 WHERE id=$1
+                AND ($2<>'open' OR closes_at IS NULL OR closes_at>clock_timestamp())`,
+            [id, next],
+        );
+        if (!rowCount) fail(409, 'Срок завершения прошёл. Измените или уберите его в черновике.');
         return { status: next };
     });
 }
@@ -148,8 +209,8 @@ export async function removeSurvey(id, actor) {
 
 export async function publicView(id, browserKey, userId) {
     const { rows } = await pool.query(
-        `SELECT id,title,description,status,
-            response_access AS "responseAccess"
+        `SELECT id,title,description,${effectiveStatus} AS status,
+            response_access AS "responseAccess",closes_at AS "closesAt"
             FROM surveys WHERE id=$1 AND status <> 'draft'`,
         [id],
     );
@@ -168,7 +229,7 @@ export async function publicView(id, browserKey, userId) {
 export async function submit(id, browserKey, userId, answers) {
     return transaction(async (db) => {
         const { rows } = await db.query(
-            `SELECT id,status,response_access FROM surveys WHERE id=$1 FOR SHARE`,
+            `SELECT id,${effectiveStatus} AS status,response_access FROM surveys WHERE id=$1 FOR SHARE`,
             [id],
         );
         if (!rows.length || rows[0].status === 'draft') fail(404, 'Опрос не найден.');
