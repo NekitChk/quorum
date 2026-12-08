@@ -97,6 +97,24 @@ func closeExpiredSurveys(ctx context.Context, db *sql.DB) (int64, error) {
 	return result.RowsAffected()
 }
 
+func watchSurveyDeadlines(ctx context.Context, db *sql.DB) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		closed, err := closeExpiredSurveys(ctx, db)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("Survey schedule validation error: %v", err)
+		} else if closed > 0 {
+			log.Printf("Surveys closed due to expiration: %d", closed)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func run(ctx context.Context) error {
 	db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
 	if err != nil {
@@ -106,6 +124,9 @@ func run(ctx context.Context) error {
 	if err := retry(ctx, func() error { return db.PingContext(ctx) }); err != nil {
 		return err
 	}
+	deadlineCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go watchSurveyDeadlines(deadlineCtx, db)
 
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers: strings.Split(env("KAFKA_BROKERS", "localhost:9092"), ","),
@@ -122,9 +143,6 @@ func run(ctx context.Context) error {
 			m, e = reader.FetchMessage(ctx)
 			return e
 		}); err != nil {
-			return err
-		}
-		if _, err := closeExpiredSurveys(ctx, db); err != nil {
 			return err
 		}
 		var event Event
