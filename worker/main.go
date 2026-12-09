@@ -89,7 +89,9 @@ func retry(ctx context.Context, operation func() error) error {
 }
 
 func closeExpiredSurveys(ctx context.Context, db *sql.DB) (int64, error) {
-	result, err := db.ExecContext(ctx, `UPDATE surveys SET status='closed'
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	result, err := db.ExecContext(queryCtx, `UPDATE surveys SET status='closed'
 		WHERE status='open' AND closes_at<=statement_timestamp()`)
 	if err != nil {
 		return 0, err
