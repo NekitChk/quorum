@@ -244,11 +244,21 @@ export async function submit(id, browserKey, userId, answers) {
                 fail(400, 'Проверьте выбранные варианты.');
 
         const responseId = randomUUID();
-        const inserted = await db.query(
-            'INSERT INTO responses(id,survey_id,voter_key) VALUES($1,$2,$3) ON CONFLICT (survey_id,voter_key) DO NOTHING',
+        // Проверяем срок в том же запросе, который сохраняет время отправки.
+        const { rows: [response] } = await db.query(
+            `WITH accepted_time AS (
+                SELECT statement_timestamp() AS submitted_at
+                FROM surveys WHERE id=$2 AND (closes_at IS NULL OR statement_timestamp()<closes_at)
+            ), saved AS (
+                INSERT INTO responses(id,survey_id,voter_key,submitted_at)
+                SELECT $1,$2,$3,submitted_at FROM accepted_time
+                ON CONFLICT (survey_id,voter_key) DO NOTHING RETURNING id
+            )
+            SELECT EXISTS(SELECT 1 FROM accepted_time) AS in_time, EXISTS(SELECT 1 FROM saved) AS saved`,
             [responseId, id, key],
         );
-        if (!inserted.rowCount) fail(409, 'Ваш ответ на этот опрос уже принят.');
+        if (!response.in_time) fail(409, 'Приём ответов завершён.', 'survey_closed');
+        if (!response.saved) fail(409, 'Ваш ответ на этот опрос уже принят.');
         for (const q of questions)
             await db.query(
                 'INSERT INTO answers(survey_id,response_id,question_id,option_id) VALUES($1,$2,$3,$4)',
