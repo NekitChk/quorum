@@ -33,11 +33,6 @@ func env(key, fallback string) string {
 	}
 	return fallback
 }
-func valid(event Event) bool {
-    return event.Type == "response.submitted" && event.Version == 1 &&
-        uuid.MatchString(event.ResponseID) && uuid.MatchString(event.SurveyID)
-}
-
 
 func count(ctx context.Context, db *sql.DB, event Event) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -137,7 +132,7 @@ func run(ctx context.Context) error {
 		StartOffset: kafka.FirstOffset,
 	})
 	defer reader.Close()
-	log.Println("Waiting for voets events...")
+	log.Println("Waiting for votes events...")
 	for ctx.Err() == nil {
 		var m kafka.Message
 		if err := retry(ctx, func() error {
@@ -148,7 +143,11 @@ func run(ctx context.Context) error {
 			return err
 		}
 		var event Event
-		if err := json.Unmarshal(m.Value, &event); err != nil || !valid(event) {
+		if err := json.Unmarshal(m.Value, &event); err != nil ||
+			event.Type != "response.submitted" ||
+			event.Version != 1 ||
+			!uuid.MatchString(event.ResponseID) ||
+			!uuid.MatchString(event.SurveyID) {
 			log.Printf("Skipped invalid event: partition=%d offset=%d", m.Partition, m.Offset)
 		} else if err := retry(ctx, func() error { return count(ctx, db, event) }); err != nil {
 			return err
