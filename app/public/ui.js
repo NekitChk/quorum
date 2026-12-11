@@ -461,7 +461,8 @@ async function manage() {
             await navigator.clipboard.writeText(address);
             toast('Ссылка скопирована');
         } catch {
-            toast('Не удалось скопировать ссылку');
+            el('.share input').select();
+            toast('Скопируйте выделенную ссылку');
         }
     };
     if (el('#close'))
