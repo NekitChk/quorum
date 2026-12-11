@@ -1,0 +1,19 @@
+services:
+  app:
+    environment:
+      TLS_DIR: /run/quorum/tls
+    volumes:
+      - /etc/quorum/tls:/run/quorum/tls:ro
+    ports: !override
+      - "443:3000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          require('node:https').get(
+            'https://127.0.0.1:3000/health',
+            { rejectUnauthorized: false },
+            res => { res.resume(); process.exitCode = res.statusCode === 200 ? 0 : 1; }
+          ).on('error', () => process.exit(1));

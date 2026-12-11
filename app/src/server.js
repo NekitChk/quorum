@@ -1,4 +1,7 @@
 import express from 'express';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrate, pool } from './db.js';
 import { publishLoop } from './events.js';
@@ -34,8 +37,16 @@ app.use((error, req, res, next) => {
     });
 });
 
+const tlsDir = process.env.TLS_DIR;
+const server = tlsDir
+    ? createServer({
+        key: await readFile(join(tlsDir, 'privkey.pem')),
+        cert: await readFile(join(tlsDir, 'fullchain.pem')),
+    }, app)
+    : app;
+
 await migrate();
-app.listen(Number(process.env.PORT || 3000), process.env.HOST || '0.0.0.0', () =>
+server.listen(Number(process.env.PORT || 3000), process.env.HOST || '0.0.0.0', () =>
     console.log('REST API ready'),
 );
 publishLoop().catch((error) => {
